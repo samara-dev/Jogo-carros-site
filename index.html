@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Car Simulator</title>
+    <style>
+        body { margin: 0; }
+        canvas { display: block; }
+        #info {
+            position: absolute;
+            top: 10px;
+            width: 100%;
+            text-align: center;
+            z-index: 100;
+            display:block;
+            color: white;
+            font-family: monospace;
+            font-size: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div id="info">
+        <div>Time: <span id="time">60</span></div>
+        <div>Score: <span id="score">0</span></div>
+        <div id="message">Press Space to Start</div>
+    </div>
+    <script async src="https://unpkg.com/es-module-shims@1.6.3/dist/es-module-shims.js"></script>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.150.1/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.150.1/examples/jsm/"
+            }
+        }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // Scene, Camera, Renderer
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        directionalLight.position.set(200, 500, 300);
+        scene.add(directionalLight);
+
+        // Environment
+        const groundGeometry = new THREE.PlaneGeometry(1000, 1000);
+        const groundMaterial = new THREE.MeshLambertMaterial({ color: 0x228B22 });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        const roadGeometry = new THREE.PlaneGeometry(50, 1000);
+        const roadMaterial = new THREE.MeshLambertMaterial({ color: 0x333333 });
+        const road = new THREE.Mesh(roadGeometry, roadMaterial);
+        road.rotation.x = -Math.PI / 2;
+        road.position.y = 0.01;
+        scene.add(road);
+
+        // Mountains
+        for (let i = 0; i < 20; i++) {
+            const height = Math.random() * 150 + 50;
+            const geometry = new THREE.ConeGeometry(Math.random() * 50 + 20, height, 32);
+            const material = new THREE.MeshLambertMaterial({color: 0x8B4513});
+            const mountain = new THREE.Mesh(geometry, material);
+            mountain.position.set(
+                (Math.random() - 0.5) * 1000,
+                height / 2 - 2,
+                (Math.random() - 0.5) * 1000
+            );
+            if(Math.abs(mountain.position.x) < 50 && Math.abs(mountain.position.z) < 50) {
+                mountain.position.x += 100;
+                mountain.position.z += 100;
+            }
+            scene.add(mountain);
+        }
+
+        // Clouds
+        for (let i = 0; i < 50; i++) {
+            const geometry = new THREE.BoxGeometry(20, 5, 10);
+            const material = new THREE.MeshBasicMaterial({color: 0xffffff, transparent: true, opacity: 0.8});
+            const cloud = new THREE.Mesh(geometry, material);
+            cloud.position.set(
+                (Math.random() - 0.5) * 1000,
+                Math.random() * 50 + 100,
+                (Math.random() - 0.5) * 1000
+            );
+            scene.add(cloud);
+        }
+
+        // Trees
+        for (let i = 0; i < 100; i++) {
+            const trunkHeight = Math.random() * 5 + 2;
+            const trunkGeometry = new THREE.CylinderGeometry(0.5, 0.5, trunkHeight, 8);
+            const trunkMaterial = new THREE.MeshLambertMaterial({color: 0x8B4513});
+            const trunk = new THREE.Mesh(trunkGeometry, trunkMaterial);
+
+            const leavesHeight = Math.random() * 5 + 5;
+            const leavesGeometry = new THREE.ConeGeometry(3, leavesHeight, 8);
+            const leavesMaterial = new THREE.MeshLambertMaterial({color: 0x006400});
+            const leaves = new THREE.Mesh(leavesGeometry, leavesMaterial);
+            leaves.position.y = trunkHeight / 2 + leavesHeight / 2;
+
+            const tree = new THREE.Group();
+            tree.add(trunk);
+            tree.add(leaves);
+
+            tree.position.set(
+                (Math.random() - 0.5) * 800,
+                trunkHeight / 2,
+                (Math.random() - 0.5) * 800
+            );
+            if(Math.abs(tree.position.x) < 30) {
+                tree.position.x += 60;
+            }
+
+            scene.add(tree);
+        }
+
+        // Car
+        const car = new THREE.Group();
+        const carBody = new THREE.Mesh(
+            new THREE.BoxGeometry(2, 1, 4),
+            new THREE.MeshLambertMaterial({ color: 0xff0000 })
+        );
+        car.add(carBody);
+        scene.add(car);
+
+        const carState = {
+            speed: 0,
+            acceleration: 0.05,
+            deceleration: 0.02,
+            maxSpeed: 2,
+            turnSpeed: 0.05,
+            steering: 0,
+        };
+
+        const keyState = {};
+        window.addEventListener('keydown', (e) => { keyState[e.code] = true; });
+        window.addEventListener('keyup', (e) => { keyState[e.code] = false; });
+
+        const timeEl = document.getElementById('time');
+        const scoreEl = document.getElementById('score');
+        const messageEl = document.getElementById('message');
+
+        const gameState = {
+            running: false,
+            score: 0,
+            time: 60,
+            timerInterval: null,
+        };
+
+        function startGame() {
+            gameState.running = true;
+            gameState.score = 0;
+            gameState.time = 60;
+            scoreEl.innerText = gameState.score;
+            timeEl.innerText = gameState.time;
+            messageEl.style.display = 'none';
+
+            car.position.set(0, 0, 0);
+            car.rotation.set(0, 0, 0);
+            carState.speed = 0;
+
+            if (gameState.timerInterval) {
+                clearInterval(gameState.timerInterval);
+            }
+            gameState.timerInterval = setInterval(() => {
+                gameState.time--;
+                timeEl.innerText = gameState.time;
+                if (gameState.time <= 0) {
+                    endGame();
+                }
+            }, 1000);
+        }
+
+        function endGame() {
+            gameState.running = false;
+            clearInterval(gameState.timerInterval);
+            messageEl.innerText = `Game Over! Your score: ${gameState.score}. Press Space to restart.`;
+            messageEl.style.display = 'block';
+        }
+
+        const aiCars = [];
+
+        function createAICar() {
+            const aiCar = new THREE.Mesh(
+                new THREE.BoxGeometry(2, 1, 4),
+                new THREE.MeshLambertMaterial({ color: Math.random() * 0xffffff })
+            );
+            aiCar.position.set((Math.random() - 0.5) * 50, 0, (Math.random() - 0.5) * 50);
+            aiCar.state = {
+                speed: Math.random() * 0.5 + 0.5,
+                turnSpeed: 0.02,
+                targetCoin: null,
+            };
+            aiCars.push(aiCar);
+            scene.add(aiCar);
+        }
+
+        for(let i=0; i<5; i++) {
+            createAICar();
+        }
+
+        function updateAICars() {
+            if (!gameState.running) return;
+
+            aiCars.forEach(aiCar => {
+                // Find closest coin if we don't have one
+                if (!aiCar.state.targetCoin || !coins.includes(aiCar.state.targetCoin)) {
+                    let closestCoin = null;
+                    let minDistance = Infinity;
+                    coins.forEach(coin => {
+                        if (coin.isRed) return; // AI cars only go for yellow coins
+                        const distance = aiCar.position.distanceTo(coin.position);
+                        if (distance < minDistance) {
+                            minDistance = distance;
+                            closestCoin = coin;
+                        }
+                    });
+                    aiCar.state.targetCoin = closestCoin;
+                }
+
+                if (aiCar.state.targetCoin) {
+                    const targetDirection = aiCar.state.targetCoin.position.clone().sub(aiCar.position).normalize();
+                    const angle = Math.atan2(targetDirection.x, targetDirection.z);
+
+                    // Steer towards target
+                    let angleDiff = angle - aiCar.rotation.y;
+                    // Handle wrap-around
+                    if (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
+                    if (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
+
+                    if (Math.abs(angleDiff) > 0.05) {
+                         aiCar.rotation.y += Math.sign(angleDiff) * aiCar.state.turnSpeed;
+                    }
+                }
+
+                aiCar.translateZ(aiCar.state.speed); // Changed from translateX
+            });
+        }
+
+        const coins = [];
+        const coinGeometry = new THREE.TorusGeometry(1, 0.2, 16, 100);
+        const yellowCoinMaterial = new THREE.MeshLambertMaterial({ color: 0xffff00 });
+        const redCoinMaterial = new THREE.MeshLambertMaterial({ color: 0xff0000 });
+
+        function spawnCoin() {
+            const isRed = Math.random() < 0.2; // 20% chance of being a red coin
+            const material = isRed ? redCoinMaterial : yellowCoinMaterial;
+            const coin = new THREE.Mesh(coinGeometry, material);
+            coin.isRed = isRed;
+
+            coin.position.set(
+                (Math.random() - 0.5) * 400,
+                1,
+                (Math.random() - 0.5) * 400
+            );
+            coin.rotation.x = Math.PI / 2;
+
+            coins.push(coin);
+            scene.add(coin);
+        }
+
+        for(let i = 0; i < 20; i++) {
+            spawnCoin();
+        }
+
+        function checkCollisions() {
+            if (!gameState.running) return;
+
+            coins.forEach((coin, index) => {
+                // Player car collision
+                if (car.position.distanceTo(coin.position) < 5) {
+                    if (coin.isRed) {
+                        gameState.score -= 2;
+                    } else {
+                        gameState.score++;
+                    }
+                    scoreEl.innerText = gameState.score;
+                    scene.remove(coin);
+                    coins.splice(index, 1);
+                    spawnCoin();
+                    return; // a coin can only be collected by one car per frame
+                }
+
+                // AI car collision
+                aiCars.forEach(aiCar => {
+                     if (aiCar.position.distanceTo(coin.position) < 5) {
+                        scene.remove(coin);
+                        coins.splice(index, 1);
+                        spawnCoin();
+                        aiCar.state.targetCoin = null; // Find a new coin
+                     }
+                });
+            });
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                if (!gameState.running) {
+                    startGame();
+                }
+            }
+        });
+
+        function updateCar() {
+            if (!gameState.running) return;
+
+            if (keyState['ArrowUp'] || keyState['KeyW']) {
+                carState.speed = Math.min(carState.maxSpeed, carState.speed + carState.acceleration);
+            }
+            if (keyState['ArrowDown'] || keyState['KeyS']) {
+                carState.speed = Math.max(-carState.maxSpeed / 2, carState.speed - carState.acceleration);
+            }
+
+            if (keyState['ArrowLeft'] || keyState['KeyA']) {
+                carState.steering = carState.turnSpeed;
+            } else if (keyState['ArrowRight'] || keyState['KeyD']) {
+                carState.steering = -carState.turnSpeed;
+            } else {
+                carState.steering = 0;
+            }
+
+            // Apply deceleration
+            if (!(keyState['ArrowUp'] || keyState['KeyW'] || keyState['ArrowDown'] || keyState['KeyS'])) {
+                if (carState.speed > 0) {
+                    carState.speed = Math.max(0, carState.speed - carState.deceleration);
+                } else {
+                    carState.speed = Math.min(0, carState.speed + carState.deceleration);
+                }
+            }
+
+            car.rotation.y += carState.steering * (carState.speed / carState.maxSpeed);
+            car.translateZ(carState.speed); // Changed from translateX
+        }
+
+
+        // OrbitControls
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        let userControllingCamera = false;
+        controls.addEventListener('start', () => {
+            userControllingCamera = true;
+        });
+        controls.addEventListener('end', () => {
+            userControllingCamera = false;
+        });
+        controls.dampingFactor = 0.05;
+        controls.screenSpacePanning = false;
+        controls.minDistance = 20;
+        controls.maxDistance = 100;
+        controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        function updateCamera() {
+            const offset = new THREE.Vector3(0, 5, -15);
+            offset.applyQuaternion(car.quaternion);
+            const cameraPosition = car.position.clone().add(offset);
+
+            camera.position.lerp(cameraPosition, 0.1);
+            camera.lookAt(car.position);
+            controls.target.copy(car.position);
+        }
+
+        // Animation loop
+        function animate() {
+            requestAnimationFrame(animate);
+            if(gameState.running) {
+                coins.forEach(coin => {
+                    coin.rotation.z += 0.01;
+                });
+                updateAICars();
+            }
+            updateCar();
+            if (!userControllingCamera) {
+                updateCamera();
+            }
+            checkCollisions();
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
